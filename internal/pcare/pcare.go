@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,7 +27,15 @@ var (
 	ErrDisabled      = errors.New("pcare is disabled")
 	ErrNotConfigured = errors.New("pcare credentials are incomplete")
 	ErrNotRegistered = errors.New("participant not found")
+	ErrBreakerOpen   = errors.New("pcare circuit breaker is open")
 )
+
+type httpError struct {
+	Status int
+	Body   string
+}
+
+func (e *httpError) Error() string { return fmt.Sprintf("pcare http %d: %s", e.Status, e.Body) }
 
 type Settings struct {
 	ConsID       string
@@ -102,6 +111,11 @@ type Client struct {
 	http     *http.Client
 	mu       sync.Mutex
 	cache    map[string]cacheEntry
+
+	// Circuit breaker sederhana.
+	breakerMu      sync.Mutex
+	consecFailures int
+	openUntil      time.Time
 }
 
 func LoadSettings(ctx context.Context, db *sql.DB, baseURL, mode, kodeAplikasi, userAgent string, cacheTTL, httpTimeout time.Duration) (Settings, error) {
@@ -179,14 +193,83 @@ func (c *Client) Verify(ctx context.Context, noKartu string) (*Participant, erro
 	if cached, ok := c.fromCache(noKartu); ok {
 		return cached, nil
 	}
+	if !c.allow() {
+		return nil, ErrBreakerOpen
+	}
 
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
-	participant, err := c.fetch(ctx, noKartu, timestamp)
+	participant, err := c.fetchWithRetry(ctx, noKartu, timestamp)
 	if err != nil {
+		c.recordFailure()
 		return nil, err
 	}
+	c.recordSuccess()
 	c.storeCache(noKartu, participant)
 	return participant, nil
+}
+
+// allow melaporkan apakah request boleh dikirim ke PCare.
+// Breaker terbuka (open) saat kegagalan beruntun melewati batas.
+func (c *Client) allow() bool {
+	c.breakerMu.Lock()
+	defer c.breakerMu.Unlock()
+	if time.Now().Before(c.openUntil) {
+		return false
+	}
+	return true
+}
+
+func (c *Client) recordSuccess() {
+	c.breakerMu.Lock()
+	defer c.breakerMu.Unlock()
+	c.consecFailures = 0
+	c.openUntil = time.Time{}
+}
+
+const (
+	breakerThreshold = 3
+	breakerCooldown  = 30 * time.Second
+)
+
+func (c *Client) recordFailure() {
+	c.breakerMu.Lock()
+	defer c.breakerMu.Unlock()
+	c.consecFailures++
+	if c.consecFailures >= breakerThreshold {
+		c.openUntil = time.Now().Add(breakerCooldown)
+		c.consecFailures = 0
+	}
+}
+
+// fetchWithRetry mengulang sekali untuk error jaringan/5xx.
+// Retry tidak dilakukan untuk 4xx atau data peserta tidak ditemukan.
+func (c *Client) fetchWithRetry(ctx context.Context, noKartu, timestamp string) (*Participant, error) {
+	participant, err := c.fetch(ctx, noKartu, timestamp)
+	if err == nil || !retryable(err) || ctx.Err() != nil {
+		return participant, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(300 * time.Millisecond):
+	}
+	return c.fetch(ctx, noKartu, timestamp)
+}
+
+func retryable(err error) bool {
+	var httpErr *httpError
+	if errors.As(err, &httpErr) {
+		return httpErr.Status >= 500
+	}
+	// Error transport (timeout, DNS, connection refused) layak retry.
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "connection refused") ||
+		strings.Contains(message, "connection reset") ||
+		strings.Contains(message, "timeout")
 }
 
 func (c *Client) fetch(ctx context.Context, noKartu, timestamp string) (*Participant, error) {
@@ -217,7 +300,7 @@ func (c *Client) fetch(ctx context.Context, noKartu, timestamp string) (*Partici
 		return nil, err
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("pcare http %d: %s", response.StatusCode, httpErrorDetail(response, body))
+		return nil, &httpError{Status: response.StatusCode, Body: httpErrorDetail(response, body)}
 	}
 
 	var env envelope

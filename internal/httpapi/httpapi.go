@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SonyPradana/simpus-antrian-server/internal/db"
 	"github.com/SonyPradana/simpus-antrian-server/internal/service"
 )
 
@@ -28,16 +29,51 @@ func New(svc *service.Service, logger *slog.Logger, apiKey, corsOrigin string) *
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
+	mux.HandleFunc("GET /readyz", s.readz)
 	mux.Handle("POST /api/v1/apm/lookup", s.withAPIKey(http.HandlerFunc(s.apmLookup)))
 	mux.Handle("GET /api/v1/apm/options", s.withAPIKey(http.HandlerFunc(s.apmOptions)))
 	mux.Handle("GET /api/v1/apm/poli", s.withAPIKey(http.HandlerFunc(s.apmListPoli)))
 	mux.Handle("GET /api/v1/apm/dokter", s.withAPIKey(http.HandlerFunc(s.apmListDoctors)))
 	mux.Handle("POST /api/v1/apm/queue", s.withAPIKey(http.HandlerFunc(s.apmQueue)))
-	return s.withLogging(s.withCORS(mux))
+	return s.withRecover(s.withLogging(s.withCORS(s.withTimeout(mux))))
+}
+
+// requestTimeout membatasi total durasi handler, termasuk query DB dan PCare.
+// Tanpa ini, WriteTimeout HTTP tidak membatalkan goroutine handler yang
+// masih menunggu query DB lambat.
+const requestTimeout = 25 * time.Second
+
+func (s *Server) withTimeout(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /healthz dan /readyz punya timeout sendiri.
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
+}
+
+// readz memeriksa kesiapan layanan: apakah koneksi DB masih sehat.
+// Mengembalikan 503 jika DB tidak tersedia, 200 jika OK.
+func (s *Server) readz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.service.DB().PingContext(ctx); err != nil {
+		status, code, msg := mapError(err)
+		writeJSON(w, status, map[string]any{
+			"status": "degraded",
+			"error":  map[string]any{"code": code, "message": msg},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
 }
 
 func (s *Server) writeServiceError(w http.ResponseWriter, err error, data any) {
@@ -55,6 +91,11 @@ func (s *Server) writeServiceError(w http.ResponseWriter, err error, data any) {
 }
 
 func mapError(err error) (int, string, string) {
+	// Error driver DB yang mentah (belum dibungkus sentinel) diklasifikasi
+	// dulu supaya jatuh ke 503 DB_UNAVAILABLE, bukan 500.
+	if dbErr := db.Classify(err); dbErr != err {
+		err = dbErr
+	}
 	switch {
 	case errors.Is(err, service.ErrInvalidInput):
 		return http.StatusBadRequest, "INVALID_INPUT", cleanMessage(err)
@@ -86,6 +127,8 @@ func mapError(err error) (int, string, string) {
 		return http.StatusBadGateway, "PCARE_UNAVAILABLE", "verifikasi BPJS gagal"
 	case errors.Is(err, service.ErrQueueBusy):
 		return http.StatusServiceUnavailable, "QUEUE_BUSY", "antrian sedang sibuk, coba lagi"
+	case db.IsUnavailable(err):
+		return http.StatusServiceUnavailable, "DB_UNAVAILABLE", "koneksi database terputus, coba lagi"
 	default:
 		var already *service.AlreadyRegisteredError
 		if errors.As(err, &already) {
@@ -152,11 +195,63 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	})
 }
 
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.ResponseWriter.Write(b)
+}
+
 func (s *Server) withLogging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w}
+		next.ServeHTTP(rec, r)
+		status := rec.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		level := slog.LevelInfo
+		if status >= 500 {
+			level = slog.LevelError
+		} else if status >= 400 {
+			level = slog.LevelWarn
+		}
+		s.log.Log(r.Context(), level, "http request",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", status,
+			"duration", time.Since(start),
+		)
+	})
+}
+
+// withRecover menangkap panic di handler dan mengembalikan JSON 500,
+// supaya proses tidak hanya mengandalkan recover internal net/http.
+func (s *Server) withRecover(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.log.Error("panic recovered", "path", r.URL.Path, "panic", rec)
+				writeJSON(w, http.StatusInternalServerError, map[string]any{
+					"error": map[string]any{
+						"code":    "INTERNAL_ERROR",
+						"message": "terjadi kesalahan pada server",
+					},
+				})
+			}
+		}()
 		next.ServeHTTP(w, r)
-		s.log.Info("http request", "method", r.Method, "path", r.URL.Path, "duration", time.Since(start))
 	})
 }
 

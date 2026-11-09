@@ -73,7 +73,7 @@ func newApp(ctx context.Context) (*service.Service, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := db.Open(ctx, cfg.DBDSN)
+	conn, err := db.OpenWithRetry(ctx, cfg.DBDSN, 3, 2*time.Second)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -93,7 +93,8 @@ func serve(args []string) error {
 		return err
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	svc, closeApp, err := newApp(ctx)
 	if err != nil {
 		return err

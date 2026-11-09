@@ -36,6 +36,7 @@ type Config struct {
 	AllowOverQuota    bool
 	HTTPTimeout       time.Duration
 	ShutdownTimeout   time.Duration
+	QueueLockTimeout  int
 }
 
 type registrasiConfig struct {
@@ -89,6 +90,7 @@ func Load() (Config, error) {
 		AllowOverQuota:    getbool("ALLOW_OVERQUOTA", false),
 		HTTPTimeout:       getduration("HTTP_TIMEOUT", 15*time.Second),
 		ShutdownTimeout:   getduration("SHUTDOWN_TIMEOUT", 10*time.Second),
+		QueueLockTimeout:  int(getduration("QUEUE_LOCK_TIMEOUT", 5*time.Second).Seconds()),
 	}
 
 	switch cfg.PcareMode {

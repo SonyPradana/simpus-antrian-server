@@ -55,6 +55,12 @@ type Service struct {
 	pcare        *pcare.Client
 }
 
+// DB mengembalikan *sql.DB untuk digunakan oleh middleware atau endpoint infrastruktur.
+// Hanya untuk read-only checks seperti /readyz; jangan digunakan untuk operasi tulis.
+func (s *Service) DB() *sql.DB {
+	return s.db
+}
+
 type LookupRequest struct {
 	NIK    string `json:"nik,omitempty"`
 	NoBPJS string `json:"no_bpjs,omitempty"`
@@ -255,7 +261,7 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (model.Regi
 	defer conn.Close()
 
 	lockName := "apm:queue:" + today
-	if err := s.queue.AcquireLock(ctx, conn, lockName, 5); err != nil {
+	if err := s.queue.AcquireLock(ctx, conn, lockName, s.cfg.QueueLockTimeout); err != nil {
 		return model.RegistrationResult{}, fmt.Errorf("%w: %v", ErrQueueBusy, err)
 	}
 	defer s.releaseQueueLock(conn, lockName)
@@ -386,12 +392,12 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (model.Regi
 	}
 
 	if err := s.queue.CallSPapmsimpus(ctx, tx, visitArgs...); err != nil {
-		_ = s.queue.Compensate(ctx, tx, patient.ID, queueTime, queueCode, 0)
+		s.compensate(tx, patient.ID, queueTime, queueCode, 0)
 		return model.RegistrationResult{}, fmt.Errorf("create visit: %w", err)
 	}
 	visitID, err := s.queue.LatestVisitID(ctx, tx, patient.ID, today)
 	if err != nil {
-		_ = s.queue.Compensate(ctx, tx, patient.ID, queueTime, queueCode, 0)
+		s.compensate(tx, patient.ID, queueTime, queueCode, 0)
 		return model.RegistrationResult{}, fmt.Errorf("read visit id: %w", err)
 	}
 
@@ -422,15 +428,15 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (model.Regi
 		bpjsStatus.ProviderName,
 	}
 	if err := s.queue.CallSPinsertFingerUnit(ctx, tx, queueArgs...); err != nil {
-		_ = s.queue.Compensate(ctx, tx, patient.ID, queueTime, queueCode, visitID)
+		s.compensate(tx, patient.ID, queueTime, queueCode, visitID)
 		return model.RegistrationResult{}, fmt.Errorf("create queue: %w", err)
 	}
 	if err := s.queue.InsertFingerReport(ctx, tx, queueCode, patient.ID, poli.BPJSCode); err != nil {
-		_ = s.queue.Compensate(ctx, tx, patient.ID, queueTime, queueCode, visitID)
+		s.compensate(tx, patient.ID, queueTime, queueCode, visitID)
 		return model.RegistrationResult{}, fmt.Errorf("create queue report: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		_ = s.queue.Compensate(ctx, tx, patient.ID, queueTime, queueCode, visitID)
+		s.compensate(tx, patient.ID, queueTime, queueCode, visitID)
 		return model.RegistrationResult{}, fmt.Errorf("commit registration: %w", err)
 	}
 
@@ -493,7 +499,7 @@ func (s *Service) createQueueOnly(ctx context.Context, req QueueOnlyRequest, kin
 	defer conn.Close()
 
 	lockName := "apm:queue:" + today
-	if err := s.queue.AcquireLock(ctx, conn, lockName, 5); err != nil {
+	if err := s.queue.AcquireLock(ctx, conn, lockName, s.cfg.QueueLockTimeout); err != nil {
 		return model.QueueOnlyResult{}, fmt.Errorf("%w: %v", ErrQueueBusy, err)
 	}
 	defer s.releaseQueueLock(conn, lockName)
@@ -574,16 +580,16 @@ func (s *Service) createQueueOnly(ctx context.Context, req QueueOnlyRequest, kin
 		"",
 	}
 	if err := s.queue.CallSPinsertFingerUnit(ctx, tx, queueArgs...); err != nil {
-		_ = s.queue.CompensateQueueOnly(ctx, tx, queueCode, queueTime)
+		s.compensateQueueOnly(tx, queueCode, queueTime)
 		return model.QueueOnlyResult{}, fmt.Errorf("create queue: %w", err)
 	}
 	if err := s.queue.InsertEmptyFingerReport(ctx, tx, queueCode, queueTime, "-"); err != nil {
-		_ = s.queue.CompensateQueueOnly(ctx, tx, queueCode, queueTime)
+		s.compensateQueueOnly(tx, queueCode, queueTime)
 		return model.QueueOnlyResult{}, fmt.Errorf("create queue report: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		_ = tx.Rollback()
-		_ = s.queue.CompensateQueueOnly(ctx, conn, queueCode, queueTime)
+		s.compensateQueueOnly(conn, queueCode, queueTime)
 		return model.QueueOnlyResult{}, fmt.Errorf("commit queue: %w", err)
 	}
 	return result, nil
@@ -593,6 +599,21 @@ func (s *Service) releaseQueueLock(conn *sql.Conn, name string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	s.queue.ReleaseLock(ctx, conn, name)
+}
+
+// compensate menjalankan pembersihan best-effort dengan context terpisah,
+// supaya tetap jalan walau request context sudah dibatalkan (client disconnect).
+func (s *Service) compensate(tx *sql.Tx, patientID, queueTime, queueCode string, visitID int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.queue.Compensate(ctx, tx, patientID, queueTime, queueCode, visitID)
+}
+
+// compensateQueueOnly sama seperti compensate tetapi untuk alur queue-only.
+func (s *Service) compensateQueueOnly(db repository.DBTX, queueCode, queueTime string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.queue.CompensateQueueOnly(ctx, db, queueCode, queueTime)
 }
 
 func singleIdentifier(nik, noBPJS, bpjs, noRM string) (string, string, string, error) {
