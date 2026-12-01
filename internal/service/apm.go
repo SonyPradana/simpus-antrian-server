@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/SonyPradana/simpus-antrian-server/internal/model"
@@ -40,13 +41,14 @@ func (s *Service) APMOptions(ctx context.Context) (model.APMOptionsResult, error
 	if err != nil {
 		return model.APMOptionsResult{}, err
 	}
+	poscheckID := pickPoscheckID(s.cfg.PoscheckID, options.JenisPuskesmas)
 	return model.APMOptionsResult{
 		Petugas:  options.Petugas,
 		Poscheck: options.JenisPuskesmas,
 		Terpilih: model.APMOptionSelection{
 			PetugasID:  s.cfg.WorkerID,
-			PoscheckID: s.cfg.PoscheckID,
-			Location:   s.cfg.Location,
+			PoscheckID: poscheckID,
+			Location:   pickLocationName(s.cfg.Location, poscheckID, options.JenisPuskesmas),
 		},
 	}, nil
 }
@@ -195,8 +197,64 @@ func apmResultFromRegistration(result model.RegistrationResult) model.APMQueueRe
 		PetugasID:         result.PetugasID,
 		PoscheckID:        result.PoscheckID,
 		Location:          result.Location,
+		Faskes:            resolvedFaskesName(bpjs.ProviderName),
 		VisitID:           result.VisitID,
 		DryRun:            result.DryRun,
 		Existing:          result.Existing,
 	}
+}
+
+// pickPoscheckID mengembalikan ID poscheck kanonik dari daftar opsi. Config
+// sering memakai "1" sementara tabel poschecks menyimpan "01"; mengembalikan
+// bentuk kanonik membuat pilihan di client cocok dengan daftar poscheck.
+func pickPoscheckID(configured string, options []model.RegistrationOption) string {
+	configured = strings.TrimSpace(configured)
+	for _, option := range options {
+		if sameRegistrationOptionID(option.ID, configured) {
+			return strings.TrimSpace(option.ID)
+		}
+	}
+	return configured
+}
+
+// pickLocationName memilih nama lokasi yang jelas untuk /api/v1/apm/options.
+// Konfigurasi eksplisit menang; kalau kosong, nama poscheck yang dipilih dipakai
+// supaya respons tidak berisi lokasi kosong saat data poscheck tersedia.
+func pickLocationName(configured, poscheckID string, options []model.RegistrationOption) string {
+	if name := strings.TrimSpace(configured); name != "" {
+		return name
+	}
+	for _, option := range options {
+		if sameRegistrationOptionID(option.ID, poscheckID) {
+			return strings.TrimSpace(option.Name)
+		}
+	}
+	if len(options) == 1 {
+		return strings.TrimSpace(options[0].Name)
+	}
+	return ""
+}
+
+// sameRegistrationOptionID compares IDs such as "1" and "01" as the same
+// poscheck. SIMPUS installations store these IDs as zero-padded varchar values,
+// while config files often use plain integers.
+func sameRegistrationOptionID(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == b {
+		return true
+	}
+	ai, errA := strconv.Atoi(a)
+	bi, errB := strconv.Atoi(b)
+	return errA == nil && errB == nil && ai == bi
+}
+
+// resolvedFaskesName mengembalikan faskes BPJS yang benar-benar diberikan
+// PCare. Kalau tidak ada, hasilnya kosong: lokasi pemeriksaan bukan faskes dan
+// tidak boleh dipakai sebagai pengganti.
+func resolvedFaskesName(providerName string) string {
+	if usableProviderName(providerName) {
+		return strings.TrimSpace(providerName)
+	}
+	return ""
 }

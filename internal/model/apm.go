@@ -32,6 +32,7 @@ type APMQueueResult struct {
 	PetugasID         string      `json:"petugas_id,omitempty"`
 	PoscheckID        string      `json:"poscheck_id,omitempty"`
 	Location          string      `json:"lokasi,omitempty"`
+	Faskes            string      `json:"faskes,omitempty"`
 	VisitID           int64       `json:"visit_id,omitempty"`
 	DryRun            bool        `json:"dry_run"`
 	Existing          bool        `json:"sudah_terdaftar,omitempty"`

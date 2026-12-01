@@ -240,6 +240,13 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (model.Regi
 		return model.RegistrationResult{}, err
 	}
 
+	faskes := resolveRegistrationFaskes(patient, bpjsStatus)
+	if patient.IsBPJS && faskes.Name == "" {
+		s.log.Warn("BPJS provider unavailable; faskes left empty", "no_rm", patient.ID)
+	}
+	bpjsStatus.ProviderName = faskes.Name
+	bpjsStatus.ProviderCode = faskes.Code
+
 	result := model.RegistrationResult{
 		Patient:    patient,
 		BPJS:       bpjsStatus,
@@ -841,6 +848,44 @@ func localBPJSStatus(patient model.Patient, message string) model.BPJSStatus {
 		status.Status = patient.JenisPasien
 	}
 	return status
+}
+
+// usableProviderName reports whether a provider name can be stored as SIMPUS
+// "Nama Faskes". The APM client rejects empty values, the literal "Tidak Ada",
+// and the placeholder "lbl_namaprovider".
+func usableProviderName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "tidak ada", "lbl_namaprovider":
+		return false
+	default:
+		return true
+	}
+}
+
+// faskesIdentity adalah pasangan nama dan kode faskes BPJS yang disimpan ke
+// finger_unit.namaprovider dan finger_unit.kdProviderPeserta.
+type faskesIdentity struct {
+	Name string
+	Code string
+}
+
+// resolveRegistrationFaskes menentukan identitas faskes BPJS yang disimpan ke
+// finger_unit.namaprovider dan finger_unit.kdProviderPeserta. PCare adalah
+// satu-satunya sumber: kalau verifikasi gagal, dilewati, atau tidak memberi
+// nama provider yang valid, kedua field dibiarkan kosong. Server tidak menebak
+// dari healthcenters maupun lokasi pemeriksaan.
+func resolveRegistrationFaskes(patient model.Patient, status model.BPJSStatus) faskesIdentity {
+	if !patient.IsBPJS {
+		return faskesIdentity{}
+	}
+	name := strings.TrimSpace(status.ProviderName)
+	if !usableProviderName(name) {
+		return faskesIdentity{}
+	}
+	return faskesIdentity{
+		Name: name,
+		Code: strings.TrimSpace(status.ProviderCode),
+	}
 }
 
 func sameDate(pcareDate, patientDate string) bool {
