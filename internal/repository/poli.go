@@ -37,7 +37,8 @@ SELECT
 	), 0)
 FROM bpjs_polyclinics_puskesmas b
 LEFT JOIN units_antrian ua ON b.kdPoliAntrian = ua.id
-LEFT JOIN units u ON u.id = LPAD(b.id, 2, '0')
+-- kdPoliAntrian is the unit id stored in visits.unit_id; fall back to the poli id only when it is not set.
+LEFT JOIN units u ON u.id = COALESCE(NULLIF(b.kdPoliAntrian, ''), LPAD(b.id, 2, '0'))
 WHERE b.Aktif = 1`
 
 func (r *PoliRepository) ListActive(ctx context.Context) ([]model.Poli, error) {
