@@ -130,6 +130,7 @@ Supported environment variables:
 | `PCARE_BASE_URL` | `https://new-apijkn.bpjs-kesehatan.go.id/pcare-rest` | PCare base URL |
 | `PCARE_MODE` | `warn` | `off`, `warn`, or `strict` |
 | `PCARE_KODE_APLIKASI` | empty | PCare `kdAplikasi` used in `X-Authorization`; required when PCare is active |
+| `PCARE_USER_KEY` | empty | PCare `user_key`; overrides `healthcenters.user_key`, `finger_userkey`, and the legacy MJKN fallback |
 | `PCARE_CACHE_TTL` | `10m` | PCare response cache duration |
 | `APM_API_KEY` | empty | API key for `/api/v1/apm/*`; the facade is disabled when empty |
 | `CORS_ALLOWED_ORIGIN` | empty | Allowed browser origin; when empty no CORS header is sent |
@@ -146,19 +147,66 @@ Supported environment variables:
 PCare notes:
 
 - Every PCare environment variable has a default except `PCARE_KODE_APLIKASI`, which must be set when PCare verification is enabled.
-- Credentials are read from the SIMPUS database: `healthcenters` for consumer/PCare credentials and `finger_userkey` for the user key. When `finger_userkey` is empty, `finger_mjkn_userkey.userkey` is used as a fallback.
+- `PCARE_KODE_APLIKASI` must match the `kdAplikasi` registered in J-Care. A wrong value (or a wrong `pcare_user`/`pcare_pass`) returns `401 UNAUTHORIZED, because username/ password PCare`. The `user_key` is not the cause of that message.
+- Credentials are read from the SIMPUS database: `healthcenters` for consumer/PCare credentials. The PCare `user_key` is resolved in this order: `PCARE_USER_KEY`, `healthcenters.user_key` (when the column exists), `finger_userkey.keterangan`, then `finger_mjkn_userkey.userkey` as a legacy fallback. Prefer `PCARE_USER_KEY` or `finger_userkey` so the server does not depend on the MJKN table.
 - `PCARE_MODE=warn` still creates the queue when PCare is unreachable, but rejects inactive participants and date-of-birth mismatches.
 - `PCARE_MODE=strict` rejects the registration when verification fails.
 - The request-level `pcare` option defaults to `true`. Set `"pcare": false` in the JSON body or `?pcare=false` in the query string to skip PCare for that request only.
-- When PCare is skipped, the response uses local BPJS data and sets `"sumber": "local"` with `"pesan": "verifikasi BPJS dilewati"`.
+- When PCare is skipped, the response uses local BPJS data and sets `"sumber": "local"` with `"pesan": "verifikasi BPJS dilewati"`. `namaprovider`/`kdProviderPeserta` stay empty because no provider was verified; the server does not guess from local tables.
 
 ### BPJS provider and "Nama Faskes"
 
-During normal registration, the server passes `bpjs.kode_provider` and `bpjs.nama_provider` to `SPinsertFingerUnit`. The procedure writes them to `finger_unit.kdProviderPeserta` and `finger_unit.namaprovider`. SIMPUS displays `namaprovider` as **Nama Faskes**.
+During normal registration, the server resolves a faskes identity before calling `SPinsertFingerUnit`. The procedure writes the name to `finger_unit.namaprovider` and the code to `finger_unit.kdProviderPeserta`. SIMPUS displays `namaprovider` as **Nama Faskes**, while the Hadir flow requires `kdProviderPeserta`.
 
-PCare supplies these values from the participant's `kdProviderPst` object. When registration runs with `"pcare": false`, the provider fields stay empty, so the queue row can appear with an empty "Nama Faskes" even though the registration itself succeeded. Keep `pcare=true` for production registration unless skipping verification is intentional.
+For `mode=registration` with a BPJS patient, PCare is the only source:
 
-The provider name returned by PCare may contain a leading space (for example `" Puskesmas Contoh"`). The server stores it unchanged to match existing SIMPUS rows.
+1. PCare participant `kdProviderPst.nmProvider` and `kdProviderPst.kdProvider`. In BPJS data the provider may be a puskesmas (`Lerep` / `11021402`) or a doctor's practice (`dr. Budi Laksono` / `1101U164`).
+2. If PCare is skipped, unreachable, or does not return a usable provider, both fields are left empty (`""`). Registration still proceeds; the server does not guess from `healthcenters`, `poschecks`, or `LOCATION`.
+
+The examination location (`poschecks.nama` or `LOCATION`) is **not** a BPJS faskes and is never written to `namaprovider`. It is only used for `lokasi` and the queue's location field.
+
+This means `"pcare": false`, `PCARE_MODE=off`, a PCare outage, or a PCare response without a usable provider no longer guesses a faskes. The APM client will reject "Hadir" while the faskes is empty, so the visit must be synchronized from SIMPUS J-Care or registered again when PCare is reachable. `PCARE_MODE=strict` still rejects a failed verification.
+
+The provider name returned by PCare may contain a leading space (for example `" Puskesmas Contoh"`). The server trims surrounding whitespace before storing it. Placeholder values `"Tidak Ada"` and `"lbl_namaprovider"` are treated as empty.
+
+Non-BPJS (UMUM) registrations do not have a BPJS faskes: `namaprovider` and `kdProviderPeserta` stay empty and the queue keeps using `lokasi`. `mode=blank` also has no faskes because there is no patient yet.
+
+The APM queue response includes `bpjs.nama_provider`/`bpjs.kode_provider` and a top-level `faskes` only when PCare supplies a BPJS provider. The `faskes` field is omitted for UMUM and blank queues; the ticket printer falls back to `lokasi` locally.
+
+#### Backfill legacy empty "Nama Faskes"
+
+New registrations leave `namaprovider` empty when PCare is unavailable. Rows created during an outage, or before this behavior, may need a manual backfill once the correct faskes is known. Inspect them first:
+
+```sql
+SELECT NoIndex, NoPasien, NoKartu, TanggalFingger, UnitID
+FROM finger_unit
+WHERE COALESCE(NoKartu, '') <> ''
+  AND COALESCE(TRIM(namaprovider), '') = ''
+ORDER BY TanggalFingger DESC;
+```
+
+Back up `finger_unit` before updating. Many SIMPUS installations use MyISAM, so a failed update cannot be rolled back. If the provider code is present, fill from the facility master:
+
+```sql
+UPDATE finger_unit f
+JOIN healthcenters h ON h.kode_bpjs = f.kdProviderPeserta
+SET f.namaprovider = h.puskesmas
+WHERE COALESCE(TRIM(f.namaprovider), '') = ''
+  AND COALESCE(f.kdProviderPeserta, '') <> '';
+```
+
+For rows where both the code and name are empty, a single-facility installation can use its `healthcenters` row:
+
+```sql
+UPDATE finger_unit
+SET namaprovider = (SELECT puskesmas FROM healthcenters LIMIT 1),
+    kdProviderPeserta = (SELECT kode_bpjs FROM healthcenters LIMIT 1)
+WHERE COALESCE(NoKartu, '') <> ''
+  AND COALESCE(TRIM(namaprovider), '') = ''
+  AND COALESCE(kdProviderPeserta, '') = '';
+```
+
+If the installation has multiple `healthcenters` rows or different provider names per poscheck, map the rows explicitly instead of using `LIMIT 1`. Do not delete the affected queue rows.
 
 ## Build and Run
 
@@ -166,13 +214,21 @@ From the project directory:
 
 ```bash
 go mod tidy
-go build -o antrian ./cmd/antrian
+go build -o build/antrian.exe ./cmd/antrian
 ```
+
+For a release-style Windows binary (vet + tests, then `build/antrian.exe` plus `build/checksums.txt`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+```
+
+Pass `-Version v0.1.0` to stamp a version and `-SkipTests` to skip vet/tests. Build artifacts stay in `build/` and are not committed.
 
 Start the HTTP server:
 
 ```bash
-./antrian serve -addr :8080
+./build/antrian.exe serve -addr :8080
 ```
 
 Or run it without building:
@@ -401,13 +457,34 @@ Fields:
 | `petugas_id` | no | Active registration worker; defaults to server config. Rejected for `blank` |
 | `poscheck_id` | no | Location ID from `/api/v1/apm/options`; defaults to server config |
 | `dry_run` | no | Preview only |
-| `pcare` | no | BPJS verification; defaults to `true`. When enabled, also fills `bpjs.kode_provider`/`bpjs.nama_provider` -> "Nama Faskes" |
+| `pcare` | no | BPJS verification; defaults to `true`. When PCare supplies a provider, also fills `bpjs.kode_provider`/`bpjs.nama_provider`; when it does not, both stay empty |
 
 `mode: "blank"` rejects patient identifiers and `petugas_id`. It creates only blank `finger_unit` rows and one `finger_laporan` row; it does not create a patient, visit, or PCare call. The ticket data contains only the queue code, `tanggal`, `waktu`, polyclinic, doctor, and location. Patient identity is captured later at the registration desk.
 
 Request overrides take precedence over server config. The location is always derived from `poscheck_id`; the API does not accept free-text location.
 
-Response status is `201` for a real queue and `200` for a dry-run. HTTP status and error codes are listed below. The response includes `petugas_id`, `poscheck_id`, and `lokasi` when available.
+Response status is `201` for a real queue and `200` for a dry-run. HTTP status and error codes are listed below. The response includes `petugas_id`, `poscheck_id`, `lokasi`, and the resolved `faskes` name when available. `antrian.waktu` uses `YYYY-MM-DD HH:MM:SS`, including seconds; it is not RFC3339.
+
+```json
+{
+  "data": {
+    "mode": "registration",
+    "needs_registration": false,
+    "bpjs": {
+      "kode_provider": "11021402",
+      "nama_provider": "Lerep"
+    },
+    "antrian": {
+      "kode": "A001",
+      "tanggal": "2026-12-01",
+      "waktu": "2026-12-01 09:05:07"
+    },
+    "lokasi": "PKD LEREP",
+    "faskes": "Lerep",
+    "dry_run": false
+  }
+}
+```
 
 ### `GET /healthz`
 
