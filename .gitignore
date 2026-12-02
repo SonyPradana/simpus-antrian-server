@@ -10,3 +10,7 @@ config.json
 *.out
 coverage.*
 data/
+
+# Local build output (see scripts/build.ps1)
+build/*
+!build/.gitkeep

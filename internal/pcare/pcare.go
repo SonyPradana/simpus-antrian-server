@@ -118,7 +118,7 @@ type Client struct {
 	openUntil      time.Time
 }
 
-func LoadSettings(ctx context.Context, db *sql.DB, baseURL, mode, kodeAplikasi, userAgent string, cacheTTL, httpTimeout time.Duration) (Settings, error) {
+func LoadSettings(ctx context.Context, db *sql.DB, baseURL, mode, kodeAplikasi, userKey, userAgent string, cacheTTL, httpTimeout time.Duration) (Settings, error) {
 	query := `
 SELECT
 	COALESCE(cons_user, ''),
@@ -127,16 +127,28 @@ SELECT
 	COALESCE(pcare_pass, ''),
 	COALESCE(kode_bpjs, ''),
 	COALESCE(bridging_online, 0),
-	COALESCE(
-		NULLIF(TRIM((SELECT keterangan FROM finger_userkey LIMIT 1)), ''),
-		NULLIF(TRIM((SELECT userkey FROM finger_mjkn_userkey ORDER BY id DESC LIMIT 1)), '')
-	)
+	COALESCE((
+		SELECT NULLIF(TRIM(keterangan), '')
+		FROM finger_userkey
+		WHERE TRIM(COALESCE(keterangan, '')) NOT IN ('', '0')
+		ORDER BY id
+		LIMIT 1
+	), ''),
+	COALESCE((
+		SELECT NULLIF(TRIM(userkey), '')
+		FROM finger_mjkn_userkey
+		ORDER BY id DESC
+		LIMIT 1
+	), '')
 FROM healthcenters
+ORDER BY id
 LIMIT 1`
 
 	var (
-		settings Settings
-		online   int
+		settings  Settings
+		online    int
+		legacyKey string
+		mjknKey   string
 	)
 	err := db.QueryRowContext(ctx, query).Scan(
 		&settings.ConsID,
@@ -145,7 +157,8 @@ LIMIT 1`
 		&settings.Pass,
 		&settings.KodeFaskes,
 		&online,
-		&settings.UserKey,
+		&legacyKey,
+		&mjknKey,
 	)
 	if err != nil {
 		return Settings{}, err
@@ -154,6 +167,7 @@ LIMIT 1`
 	settings.BaseURL = strings.TrimRight(baseURL, "/")
 	settings.Mode = strings.ToLower(mode)
 	settings.KodeAplikasi = kodeAplikasi
+	settings.UserKey = resolveUserKey(userKey, healthcenterUserKey(ctx, db), legacyKey, mjknKey)
 	settings.UserAgent = userAgent
 	settings.CacheTTL = cacheTTL
 	settings.HTTPTimeout = httpTimeout
@@ -164,6 +178,43 @@ LIMIT 1`
 		settings.Pass != "" &&
 		settings.UserKey != ""
 	return settings, nil
+}
+
+// healthcenterUserKey membaca kolom opsional healthcenters.user_key. Sebagian
+// instalasi SIMPUS menyimpan user_key PCare di sana, sebagian tidak punya
+// kolomnya sama sekali; kolom yang tidak ada dianggap kosong.
+func healthcenterUserKey(ctx context.Context, db *sql.DB) string {
+	var exists int
+	err := db.QueryRowContext(ctx, `
+SELECT COUNT(*)
+FROM information_schema.columns
+WHERE table_schema = DATABASE()
+  AND table_name = 'healthcenters'
+  AND column_name = 'user_key'`).Scan(&exists)
+	if err != nil || exists == 0 {
+		return ""
+	}
+
+	var key string
+	if err := db.QueryRowContext(ctx, "SELECT COALESCE(user_key, '') FROM healthcenters ORDER BY id LIMIT 1").Scan(&key); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(key)
+}
+
+// resolveUserKey memilih user_key PCare. Nilai eksplisit dari environment
+// menang, lalu healthcenters.user_key, finger_userkey.keterangan, dan terakhir
+// finger_mjkn_userkey.userkey sebagai fallback instalasi lama. Fallback MJKN
+// dipertahankan hanya agar upgrade tidak mematikan PCare; isi PCARE_USER_KEY
+// atau finger_userkey dengan user_key PCare yang benar.
+func resolveUserKey(explicit, healthcenter, legacy, mjkn string) string {
+	for _, candidate := range []string{explicit, healthcenter, legacy, mjkn} {
+		candidate = strings.TrimSpace(candidate)
+		if candidate != "" && candidate != "0" {
+			return candidate
+		}
+	}
+	return ""
 }
 
 func New(settings Settings) *Client {

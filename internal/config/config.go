@@ -21,6 +21,7 @@ type Config struct {
 	PcareBaseURL      string
 	PcareMode         string
 	PcareKodeAplikasi string
+	PcareUserKey      string
 	PcareCacheTTL     time.Duration
 	UserAgent         string
 	APMAPIKey         string
@@ -75,6 +76,7 @@ func Load() (Config, error) {
 		PcareBaseURL:      getenv("PCARE_BASE_URL", "https://new-apijkn.bpjs-kesehatan.go.id/pcare-rest"),
 		PcareMode:         strings.ToLower(getenv("PCARE_MODE", "warn")),
 		PcareKodeAplikasi: strings.TrimSpace(os.Getenv("PCARE_KODE_APLIKASI")),
+		PcareUserKey:      strings.TrimSpace(os.Getenv("PCARE_USER_KEY")),
 		PcareCacheTTL:     getduration("PCARE_CACHE_TTL", 10*time.Minute),
 		UserAgent:         getenv("APP_USER_AGENT", "simpus-antrian"),
 		APMAPIKey:         strings.TrimSpace(os.Getenv("APM_API_KEY")),

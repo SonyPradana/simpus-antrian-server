@@ -102,7 +102,7 @@ type QueueOnlyRequest struct {
 }
 
 func New(db *sql.DB, cfg config.Config, logger *slog.Logger) (*Service, error) {
-	settings, err := pcare.LoadSettings(context.Background(), db, cfg.PcareBaseURL, cfg.PcareMode, cfg.PcareKodeAplikasi, cfg.UserAgent, cfg.PcareCacheTTL, cfg.HTTPTimeout)
+	settings, err := pcare.LoadSettings(context.Background(), db, cfg.PcareBaseURL, cfg.PcareMode, cfg.PcareKodeAplikasi, cfg.PcareUserKey, cfg.UserAgent, cfg.PcareCacheTTL, cfg.HTTPTimeout)
 	if err != nil {
 		logger.Warn("pcare settings unavailable; pcare verification disabled", "error", err)
 		settings = pcare.Settings{

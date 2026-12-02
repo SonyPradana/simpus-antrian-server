@@ -130,6 +130,7 @@ Supported environment variables:
 | `PCARE_BASE_URL` | `https://new-apijkn.bpjs-kesehatan.go.id/pcare-rest` | PCare base URL |
 | `PCARE_MODE` | `warn` | `off`, `warn`, or `strict` |
 | `PCARE_KODE_APLIKASI` | empty | PCare `kdAplikasi` used in `X-Authorization`; required when PCare is active |
+| `PCARE_USER_KEY` | empty | PCare `user_key`; overrides `healthcenters.user_key`, `finger_userkey`, and the legacy MJKN fallback |
 | `PCARE_CACHE_TTL` | `10m` | PCare response cache duration |
 | `APM_API_KEY` | empty | API key for `/api/v1/apm/*`; the facade is disabled when empty |
 | `CORS_ALLOWED_ORIGIN` | empty | Allowed browser origin; when empty no CORS header is sent |
@@ -146,7 +147,8 @@ Supported environment variables:
 PCare notes:
 
 - Every PCare environment variable has a default except `PCARE_KODE_APLIKASI`, which must be set when PCare verification is enabled.
-- Credentials are read from the SIMPUS database: `healthcenters` for consumer/PCare credentials and `finger_userkey` for the user key. When `finger_userkey` is empty, `finger_mjkn_userkey.userkey` is used as a fallback.
+- `PCARE_KODE_APLIKASI` must match the `kdAplikasi` registered in J-Care. A wrong value (or a wrong `pcare_user`/`pcare_pass`) returns `401 UNAUTHORIZED, because username/ password PCare`. The `user_key` is not the cause of that message.
+- Credentials are read from the SIMPUS database: `healthcenters` for consumer/PCare credentials. The PCare `user_key` is resolved in this order: `PCARE_USER_KEY`, `healthcenters.user_key` (when the column exists), `finger_userkey.keterangan`, then `finger_mjkn_userkey.userkey` as a legacy fallback. Prefer `PCARE_USER_KEY` or `finger_userkey` so the server does not depend on the MJKN table.
 - `PCARE_MODE=warn` still creates the queue when PCare is unreachable, but rejects inactive participants and date-of-birth mismatches.
 - `PCARE_MODE=strict` rejects the registration when verification fails.
 - The request-level `pcare` option defaults to `true`. Set `"pcare": false` in the JSON body or `?pcare=false` in the query string to skip PCare for that request only.
@@ -212,13 +214,21 @@ From the project directory:
 
 ```bash
 go mod tidy
-go build -o antrian ./cmd/antrian
+go build -o build/antrian.exe ./cmd/antrian
 ```
+
+For a release-style Windows binary (vet + tests, then `build/antrian.exe` plus `build/checksums.txt`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+```
+
+Pass `-Version v0.1.0` to stamp a version and `-SkipTests` to skip vet/tests. Build artifacts stay in `build/` and are not committed.
 
 Start the HTTP server:
 
 ```bash
-./antrian serve -addr :8080
+./build/antrian.exe serve -addr :8080
 ```
 
 Or run it without building:
