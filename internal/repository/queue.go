@@ -15,6 +15,13 @@ type QueueRepository struct {
 	db DBTX
 }
 
+// serverDateTimeFormat sengaja memakai detik agar antrian.waktu konsisten
+// dengan kontrak kiosk/APM: YYYY-MM-DD HH:MM:SS (bukan RFC3339).
+const (
+	serverDateTimeFormat = "%Y-%m-%d %H:%i:%s"
+	serverDateTimeQuery  = "SELECT DATE_FORMAT(NOW(), '" + serverDateTimeFormat + "')"
+)
+
 func NewQueueRepository(db DBTX) *QueueRepository {
 	return &QueueRepository{db: db}
 }
@@ -27,13 +34,13 @@ func (r *QueueRepository) ServerDate(ctx context.Context) (string, error) {
 
 func (r *QueueRepository) ServerDateTime(ctx context.Context) (string, error) {
 	var value string
-	err := r.db.QueryRowContext(ctx, "SELECT DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')").Scan(&value)
+	err := r.db.QueryRowContext(ctx, serverDateTimeQuery).Scan(&value)
 	return value, err
 }
 
 func (r *QueueRepository) ServerDateTimeTx(ctx context.Context, tx *sql.Tx) (string, error) {
 	var value string
-	err := tx.QueryRowContext(ctx, "SELECT DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')").Scan(&value)
+	err := tx.QueryRowContext(ctx, serverDateTimeQuery).Scan(&value)
 	return value, err
 }
 
@@ -129,7 +136,8 @@ SELECT
 	COALESCE(Poli, ''),
 	COALESCE(namadoktermjkn, ''),
 	COALESCE(kodedoktermjkn, ''),
-	COALESCE(NULLIF(sisakuota, ''), '0')
+	COALESCE(NULLIF(sisakuota, ''), '0'),
+	COALESCE(DATE_FORMAT(TanggalFingger, '%Y-%m-%d %H:%i:%s'), '')
 FROM finger_unit
 WHERE NoPasien = ?
 	AND SUBSTRING(TanggalFingger, 1, 10) = ?
@@ -149,6 +157,7 @@ LIMIT 1`
 		&queue.DoctorName,
 		&queue.DoctorCode,
 		&remaining,
+		&queue.Waktu,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.Queue{}, false, nil

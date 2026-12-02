@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/SonyPradana/simpus-antrian-server/internal/model"
 )
@@ -85,6 +87,18 @@ SELECT COALESCE(nama, '')
 FROM poschecks
 WHERE id = ?
 LIMIT 1`, poscheckID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		// SIMPUS menyimpan id poscheck sebagai varchar berpadding ("01"),
+		// sedangkan config sering memakai angka biasa ("1").
+		if _, parseErr := strconv.Atoi(strings.TrimSpace(poscheckID)); parseErr == nil {
+			err = r.db.QueryRowContext(ctx, `
+SELECT COALESCE(nama, '')
+FROM poschecks
+WHERE id REGEXP '^[0-9]+$'
+	AND CAST(id AS UNSIGNED) = CAST(? AS UNSIGNED)
+LIMIT 1`, poscheckID).Scan(&name)
+		}
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
