@@ -119,3 +119,48 @@ func TestWithCORS(t *testing.T) {
 		})
 	}
 }
+
+func TestHadirRequiresAPIKey(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := New(nil, logger, "secret", "").Handler()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apm/hadir", strings.NewReader(`{"kode":"A001"}`))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+	if !strings.Contains(rec.Body.String(), "UNAUTHORIZED") {
+		t.Fatalf("body = %q, want UNAUTHORIZED", rec.Body.String())
+	}
+}
+
+func TestHadirRejectsInvalidBody(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := New(nil, logger, "secret", "").Handler()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apm/hadir", strings.NewReader(`{"kode":`))
+	req.Header.Set("X-API-Key", "secret")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+	if !strings.Contains(rec.Body.String(), "INVALID_INPUT") {
+		t.Fatalf("body = %q, want INVALID_INPUT", rec.Body.String())
+	}
+}
+
+func TestRequestTimeoutForPath(t *testing.T) {
+	if got := requestTimeoutFor("/api/v1/apm/hadir"); got != hadirRequestTimeout {
+		t.Fatalf("hadir timeout = %s, want %s", got, hadirRequestTimeout)
+	}
+	if got := requestTimeoutFor("/api/v1/apm/queue"); got != requestTimeout {
+		t.Fatalf("queue timeout = %s, want %s", got, requestTimeout)
+	}
+	if hadirRequestTimeout <= requestTimeout {
+		t.Fatal("hadir timeout must be longer than the default request timeout")
+	}
+}

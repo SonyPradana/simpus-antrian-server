@@ -114,7 +114,7 @@ func serve(args []string) error {
 		Handler:           httpapi.New(svc, logger, cfg.APMAPIKey, cfg.CORSOrigin).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 

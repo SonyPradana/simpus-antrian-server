@@ -35,13 +35,24 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/apm/poli", s.withAPIKey(http.HandlerFunc(s.apmListPoli)))
 	mux.Handle("GET /api/v1/apm/dokter", s.withAPIKey(http.HandlerFunc(s.apmListDoctors)))
 	mux.Handle("POST /api/v1/apm/queue", s.withAPIKey(http.HandlerFunc(s.apmQueue)))
+	mux.Handle("POST /api/v1/apm/hadir", s.withAPIKey(http.HandlerFunc(s.apmHadir)))
 	return s.withRecover(s.withLogging(s.withCORS(s.withTimeout(mux))))
 }
 
 // requestTimeout membatasi total durasi handler, termasuk query DB dan PCare.
 // Tanpa ini, WriteTimeout HTTP tidak membatalkan goroutine handler yang
 // masih menunggu query DB lambat.
-const requestTimeout = 25 * time.Second
+const (
+	requestTimeout      = 25 * time.Second
+	hadirRequestTimeout = 45 * time.Second
+)
+
+func requestTimeoutFor(path string) time.Duration {
+	if path == "/api/v1/apm/hadir" {
+		return hadirRequestTimeout
+	}
+	return requestTimeout
+}
 
 func (s *Server) withTimeout(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +61,7 @@ func (s *Server) withTimeout(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeoutFor(r.URL.Path))
 		defer cancel()
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -127,6 +138,12 @@ func mapError(err error) (int, string, string) {
 		return http.StatusBadGateway, "PCARE_UNAVAILABLE", "verifikasi BPJS gagal"
 	case errors.Is(err, service.ErrQueueBusy):
 		return http.StatusServiceUnavailable, "QUEUE_BUSY", "antrian sedang sibuk, coba lagi"
+	case errors.Is(err, service.ErrHadirBusy):
+		return http.StatusServiceUnavailable, "HADIR_BUSY", "hadir is already in progress, try again"
+	case errors.Is(err, service.ErrHadirQueueNotFound):
+		return http.StatusNotFound, "HADIR_NOT_FOUND", "queue not found for today"
+	case errors.Is(err, service.ErrVisitNotFound):
+		return http.StatusNotFound, "VISIT_NOT_FOUND", "visit not found for this patient"
 	case db.IsUnavailable(err):
 		return http.StatusServiceUnavailable, "DB_UNAVAILABLE", "koneksi database terputus, coba lagi"
 	default:

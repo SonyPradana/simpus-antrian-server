@@ -95,6 +95,20 @@ func (s *Server) apmQueue(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, map[string]any{"data": result})
 }
 
+func (s *Server) apmHadir(w http.ResponseWriter, r *http.Request) {
+	var req service.HadirRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		s.writeServiceError(w, err, nil)
+		return
+	}
+	result, err := s.service.Hadir(r.Context(), req)
+	if err != nil {
+		s.writeServiceError(w, err, nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": result})
+}
+
 func (s *Server) withAPIKey(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.apiKey == "" {

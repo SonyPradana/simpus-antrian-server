@@ -23,6 +23,7 @@ Implemented:
 - JSON registration settings at `<exe-dir>/config.json`.
 - Registration options for the APM facade and the CLI.
 - BPJS/PCare participant verification.
+- Hadir synchronization: local `finger_unit` attendance update followed by PCare pendaftaran.
 - REST API and CLI.
 - APM facade for other applications under `/api/v1/apm/*`, protected by `x-api-key`.
 
@@ -135,7 +136,8 @@ Supported environment variables:
 | `APM_API_KEY` | empty | API key for `/api/v1/apm/*`; the facade is disabled when empty |
 | `CORS_ALLOWED_ORIGIN` | empty | Allowed browser origin; when empty no CORS header is sent |
 | `ALLOW_OVERQUOTA` | `false` | Allow queue numbers beyond doctor capacity |
-| `HTTP_TIMEOUT` | `15s` | PCare request timeout |
+| `HTTP_TIMEOUT` | `15s` | PCare request timeout per attempt |
+| `QUEUE_LOCK_TIMEOUT` | `5s` | Maximum wait for the registration/hadir advisory lock |
 | `LOCATION` | from `poschecks` | Examination location; overrides `jenis_puskesmas_id` lookup |
 | `WORKER_ID` | **required** | Registration worker ID |
 | `POSCHECK_ID` | **required** | Poscheck ID |
@@ -358,7 +360,7 @@ All examples below use Bash-compatible `curl`. On Windows, run them in Git Bash 
 
 ### APM facade (`/api/v1/apm/*`)
 
-This facade is intended for another application that needs to reproduce the APM Touch manual flow: lookup, choose a polyclinic, choose a doctor, then take a queue number. All operations use today's date; there is no tomorrow booking.
+This facade is intended for another application that needs to reproduce the APM Touch manual flow: lookup, choose a polyclinic, choose a doctor, take a queue number, then mark the queue as present (Hadir). All operations use today's date; there is no tomorrow booking.
 
 Every request must include:
 
@@ -486,6 +488,80 @@ Response status is `201` for a real queue and `200` for a dry-run. HTTP status a
 }
 ```
 
+#### `POST /api/v1/apm/hadir`
+
+Marks a queue as present. The server updates `finger_unit` locally first, then synchronizes the visit to PCare `pendaftaran`. A PCare failure never undoes local attendance: the response stays `200` with `pcare.status` and `warnings`.
+
+```bash
+curl -sS -X POST http://localhost:8080/api/v1/apm/hadir \
+  -H 'Content-Type: application/json' \
+  -H "X-API-Key: $APM_API_KEY" \
+  -d '{"kode":"A001"}'
+```
+
+| Field | Required | Description |
+|---|---|---|
+| `kode` | yes | Queue code for today, for example `A001` |
+| `visit_id` | no | Optional guard. When set, it must belong to the queue patient and today; otherwise the request fails with `VISIT_NOT_FOUND` |
+
+The server resolves the patient, today's visit, polyclinic, BPJS card number, and `kdProviderPeserta` from the local tables. It does not accept those values from the request.
+
+Flow:
+
+1. Acquire `GET_LOCK('apm:hadir:<date>:<kode>')` on a dedicated connection.
+2. Resolve the `Pendaftaran` row for the code and today.
+3. Resolve today's visit for the queue patient, preferring the visit that matches the queue polyclinic. An explicit `visit_id` is verified instead.
+4. Update both `finger_unit` rows in one statement: `flag_panggil='1'`, `kehadiran='Hadir'` for `UnitID='Pendaftaran'` and the queue polyclinic.
+5. Reuse or create the `bpjs_registrations` row, then POST PCare `pendaftaran`.
+6. Store `bpjs_registrations` and `bpjs_logs` as best effort, even when PCare fails.
+
+```json
+{
+  "data": {
+    "status": "sent",
+    "local": {
+      "updated": true,
+      "kehadiran": "Hadir"
+    },
+    "pcare": {
+      "status": "synced",
+      "attempts": 1,
+      "message": "CREATED"
+    },
+    "warnings": [],
+    "visit_id": 123
+  }
+}
+```
+
+Overall `status`:
+
+- `sent`: this request updated local attendance. PCare may be `synced`, `duplicate`, `failed`, `unknown`, or `skipped`.
+- `repaired`: local attendance was already present, and PCare was missing or failed before this request and is now `synced` or `duplicate`.
+- `already_present`: local and PCare were already synced, or local was already present and PCare still failed.
+
+`pcare.status`:
+
+- `synced`: PCare accepted the registration (`metaData.code` 200/201).
+- `already_synced`: `bpjs_registrations` already confirmed the visit and no PCare call was made.
+- `duplicate`: PCare answered 412/409 with "sudah terdaftar" or an equivalent message.
+- `failed`: PCare rejected the request or remained unavailable after retries.
+- `unknown`: the connection failed or timed out, so PCare may or may not have accepted the registration.
+- `skipped`: PCare was not called because there is no today's visit, PCare is disabled, configuration is incomplete, or the card/provider number is empty.
+
+`pcare.attempts` is `0` for `already_synced` and `skipped`, and `1` or `2` otherwise. The client retries once after 300 ms on transport/timeout errors, HTTP 5xx, and `metaData.code >= 500`. Other 4xx responses are not retried.
+
+A successful local update is never rolled back. If PCare fails, the response contains a warning such as `PCare sync failed: ...` and the visit can be repaired by calling the same endpoint again.
+
+Database notes:
+
+- The local update is a single MyISAM-safe statement. The main tables use MyISAM, so there is no transaction that can roll back both local attendance and PCare state.
+- `bpjs_registrations` keeps the legacy `sender='4'` value. `ws_response` stores the PCare envelope with the encrypted `response` field decrypted when possible, so the legacy UI can still read it.
+- A `synced` or `duplicate` response clears `deleted`/`deleted_at` on the registration row, because the registration is live in PCare.
+- `bpjs_logs` stores the request payload and the raw PCare response with `user_id=0`, matching the legacy flow.
+
+Timeouts: each PCare attempt uses `HTTP_TIMEOUT` (default `15s`). The Hadir route allows `45s`, and the HTTP server `WriteTimeout` is `60s`.
+
 ### `GET /healthz`
 
 ```bash
@@ -501,18 +577,18 @@ Response:
 ### HTTP status and error codes
 
 - `201` registration created
-- `200` dry-run succeeded
+- `200` request succeeded, including dry-run and Hadir with PCare warnings
 - `400` invalid input or doctor not selected
-- `404` patient, polyclinic, doctor, petugas, or poscheck not found
+- `404` patient, polyclinic, doctor, petugas, poscheck, queue, or visit not found
 - `409` patient already registered today
 - `422` quota exceeded or invalid BPJS data
 - `502` PCare failed in strict mode
-- `503` queue lock busy; retry later
+- `503` queue or Hadir lock busy; retry later
 - `500` internal error
 
 Error codes:
 
-`INVALID_INPUT`, `IDENTIFIER_MISMATCH`, `PATIENT_NOT_FOUND`, `POLI_NOT_FOUND`, `DOCTOR_NOT_FOUND`, `DOCTOR_REQUIRED`, `PETUGAS_NOT_FOUND`, `POSCHECK_NOT_FOUND`, `QUOTA_EXCEEDED`, `BPJS_INCOMPLETE`, `BPJS_POLI_MISSING`, `BPJS_INACTIVE`, `BPJS_DOB_MISMATCH`, `PCARE_UNAVAILABLE`, `QUEUE_BUSY`, `ALREADY_REGISTERED`, `INTERNAL_ERROR`.
+`INVALID_INPUT`, `IDENTIFIER_MISMATCH`, `PATIENT_NOT_FOUND`, `POLI_NOT_FOUND`, `DOCTOR_NOT_FOUND`, `DOCTOR_REQUIRED`, `PETUGAS_NOT_FOUND`, `POSCHECK_NOT_FOUND`, `QUOTA_EXCEEDED`, `BPJS_INCOMPLETE`, `BPJS_POLI_MISSING`, `BPJS_INACTIVE`, `BPJS_DOB_MISMATCH`, `PCARE_UNAVAILABLE`, `QUEUE_BUSY`, `HADIR_BUSY`, `HADIR_NOT_FOUND`, `VISIT_NOT_FOUND`, `ALREADY_REGISTERED`, `INTERNAL_ERROR`.
 
 ## Safe Testing
 
@@ -539,9 +615,9 @@ cmd/antrian/          CLI and HTTP entrypoint
 internal/config/      environment, .env, and config.json loading
 internal/db/          database connection
 internal/model/       response models
-internal/repository/  patient, polyclinic, doctor, registration options, queue, and stored procedure queries
-internal/pcare/       PCare client, signature, AES, LZString
-internal/service/     registration and queue-only flows
+internal/repository/  patient, polyclinic, doctor, registration options, queue, Hadir, and stored procedure queries
+internal/pcare/       PCare client, participant verification, pendaftaran, signature, AES, LZString
+internal/service/     registration, queue-only, and Hadir flows
 internal/httpapi/     REST handlers
 config.json            registration settings next to the executable
 ```
@@ -550,6 +626,7 @@ config.json            registration settings next to the executable
 
 - The production database uses MyISAM for the main tables. Transactions cannot be rolled back.
 - A real registration changes visit and queue data. Only run it in a test environment or after explicit approval.
+- A real Hadir call updates `finger_unit`, writes `bpjs_registrations`/`bpjs_logs`, and sends the visit to PCare. It does not print a ticket.
 - Real `empty`/`new` calls write four `finger_unit` rows and one `finger_laporan` row even though no patient or visit is created.
 - Compensation logic is best effort and does not replace a backup.
 - Patient data is sensitive. Do not expose this API on an open network without authentication. Every `/api/v1/apm/*` request requires the `x-api-key` header.
