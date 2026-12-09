@@ -247,7 +247,9 @@ curl -sS http://localhost:8080/healthz
 
 ## Releases
 
-Pushing a `v*` tag (for example `v0.1.0`) runs `.github/workflows/release.yml`. The workflow tests the code, builds `antrian.exe` for Windows amd64, packages it with `README.md`, `LICENSE`, `NOTICE`, `.env.example`, and `config.example.json`, then publishes `antrian-<tag>-windows-amd64.zip` plus `checksums.txt` on GitHub Releases. No repository secret is required. Local builds report `dev`; release builds carry the tag (see `antrian version` below).
+Release notes live in [`CHANGELOG.md`](CHANGELOG.md).
+
+Pushing a `v*` tag (for example `v0.2.0`) runs `.github/workflows/release.yml`. The workflow tests the code, builds `antrian.exe` for Windows amd64, packages it with `README.md`, `LICENSE`, `NOTICE`, `.env.example`, and `config.example.json`, then publishes `antrian-<tag>-windows-amd64.zip` plus `checksums.txt` on GitHub Releases. No repository secret is required. Local builds report `dev`; release builds carry the tag (see `antrian version` below).
 
 ## CLI
 
@@ -620,6 +622,7 @@ internal/pcare/       PCare client, participant verification, pendaftaran, signa
 internal/service/     registration, queue-only, and Hadir flows
 internal/httpapi/     REST handlers
 config.json            registration settings next to the executable
+CHANGELOG.md           release notes
 ```
 
 ## Warnings
