@@ -1,6 +1,7 @@
 package pcare
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -257,6 +258,248 @@ func (c *Client) Verify(ctx context.Context, noKartu string) (*Participant, erro
 	c.recordSuccess()
 	c.storeCache(noKartu, participant)
 	return participant, nil
+}
+
+// PendaftaranPayload is the PCare pendaftaran request body. Field names match
+// the legacy Bpjs::process_bpjs_data payload.
+type PendaftaranPayload struct {
+	KdProviderPeserta string `json:"kdProviderPeserta"`
+	TglDaftar         string `json:"tglDaftar"`
+	NoKartu           string `json:"noKartu"`
+	KdPoli            string `json:"kdPoli"`
+	Keluhan           string `json:"keluhan"`
+	KunjSakit         bool   `json:"kunjSakit"`
+	Sistole           int    `json:"sistole"`
+	Diastole          int    `json:"diastole"`
+	BeratBadan        int    `json:"beratBadan"`
+	TinggiBadan       int    `json:"tinggiBadan"`
+	RespRate          int    `json:"respRate"`
+	LingkarPerut      int    `json:"lingkarPerut"`
+	HeartRate         int    `json:"heartRate"`
+	RujukBalik        int    `json:"rujukBalik"`
+	KdTkp             string `json:"kdTkp"`
+}
+
+const (
+	PendaftaranStatusCreated   = "created"
+	PendaftaranStatusDuplicate = "duplicate"
+	PendaftaranStatusFailed    = "failed"
+	PendaftaranStatusUnknown   = "unknown"
+)
+
+// PendaftaranOutcome describes one PCare pendaftaran call, including all
+// attempts. Envelope is the response envelope with the encrypted response
+// decrypted when possible; it is suitable for bpjs_registrations.ws_response.
+type PendaftaranOutcome struct {
+	Attempts    int
+	HTTPStatus  int
+	MetaCode    int
+	Message     string
+	Status      string
+	Envelope    []byte
+	RawResponse []byte
+
+	retryable bool
+}
+
+// SubmitPendaftaran sends a pendaftaran (visit registration) to PCare. It
+// retries once on transport/timeout errors, HTTP 5xx, and metaData.code >= 500.
+// Other 4xx responses are not retried. A 412 response that says the participant
+// is already registered is classified as duplicate.
+func (c *Client) SubmitPendaftaran(ctx context.Context, payload PendaftaranPayload) (PendaftaranOutcome, error) {
+	if !c.Enabled() {
+		return PendaftaranOutcome{}, ErrDisabled
+	}
+	if c.settings.BaseURL == "" || c.settings.ConsID == "" || c.settings.ConsSecret == "" ||
+		c.settings.User == "" || c.settings.Pass == "" || c.settings.UserKey == "" ||
+		c.settings.KodeAplikasi == "" {
+		return PendaftaranOutcome{}, ErrNotConfigured
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return PendaftaranOutcome{}, fmt.Errorf("encode pendaftaran: %w", err)
+	}
+
+	var outcome PendaftaranOutcome
+	for attempt := 1; attempt <= 2; attempt++ {
+		outcome = c.submitPendaftaranOnce(ctx, body)
+		outcome.Attempts = attempt
+		if !outcome.retryable || attempt == 2 || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return outcome, nil
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	return outcome, nil
+}
+
+func (c *Client) submitPendaftaranOnce(ctx context.Context, body []byte) PendaftaranOutcome {
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.settings.BaseURL+"/pendaftaran", bytes.NewReader(body))
+	if err != nil {
+		return PendaftaranOutcome{
+			Status:  PendaftaranStatusUnknown,
+			Message: err.Error(),
+		}
+	}
+
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("Content-Type", "text/plain")
+	request.Header.Set("User-Agent", c.settings.UserAgent)
+	request.Header.Set("X-cons-id", c.settings.ConsID)
+	request.Header.Set("X-Timestamp", timestamp)
+	request.Header.Set("X-Signature", signature(c.settings.ConsID, c.settings.ConsSecret, timestamp))
+	authorization := c.settings.User + ":" + c.settings.Pass + ":" + c.settings.KodeAplikasi
+	request.Header.Set("X-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(authorization)))
+	request.Header.Set("user_key", c.settings.UserKey)
+
+	response, err := c.http.Do(request)
+	if err != nil {
+		return PendaftaranOutcome{
+			Status:    PendaftaranStatusUnknown,
+			Message:   err.Error(),
+			retryable: ctx.Err() == nil,
+		}
+	}
+	defer response.Body.Close()
+
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		return PendaftaranOutcome{
+			Status:     PendaftaranStatusUnknown,
+			Message:    err.Error(),
+			HTTPStatus: response.StatusCode,
+			retryable:  ctx.Err() == nil,
+		}
+	}
+	return c.classifyPendaftaran(response.StatusCode, responseBody, timestamp)
+}
+
+func (c *Client) classifyPendaftaran(httpStatus int, body []byte, timestamp string) PendaftaranOutcome {
+	metaCode, message, valid := parsePendaftaranMeta(body)
+	if strings.TrimSpace(message) == "" {
+		message = http.StatusText(httpStatus)
+	}
+
+	outcome := PendaftaranOutcome{
+		HTTPStatus:  httpStatus,
+		MetaCode:    metaCode,
+		Message:     message,
+		Envelope:    normalizeEnvelope(body, c.settings.ConsID, c.settings.ConsSecret, timestamp),
+		RawResponse: body,
+	}
+
+	switch {
+	case httpStatus >= 500:
+		outcome.Status = PendaftaranStatusFailed
+		outcome.retryable = true
+	case metaCode >= 500:
+		outcome.Status = PendaftaranStatusFailed
+		outcome.retryable = true
+	case metaCode == 200 || metaCode == 201:
+		outcome.Status = PendaftaranStatusCreated
+	case httpStatus == 201 && valid:
+		outcome.Status = PendaftaranStatusCreated
+	case isDuplicatePendaftaran(httpStatus, metaCode, message):
+		outcome.Status = PendaftaranStatusDuplicate
+	default:
+		outcome.Status = PendaftaranStatusFailed
+		if strings.TrimSpace(message) == "" {
+			outcome.Message = "respons PCare tidak dikenali"
+		}
+	}
+	return outcome
+}
+
+func parsePendaftaranMeta(body []byte) (int, string, bool) {
+	var value struct {
+		MetaData *struct {
+			Code    any    `json:"code"`
+			Message string `json:"message"`
+		} `json:"metaData"`
+		Code    any    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &value); err != nil {
+		return 0, "", false
+	}
+	if value.MetaData != nil {
+		return intValue(value.MetaData.Code), strings.TrimSpace(value.MetaData.Message), true
+	}
+	if value.Code != nil || strings.TrimSpace(value.Message) != "" {
+		return intValue(value.Code), strings.TrimSpace(value.Message), true
+	}
+	return 0, "", false
+}
+
+func intValue(value any) int {
+	switch typed := value.(type) {
+	case float64:
+		return int(typed)
+	case json.Number:
+		number, _ := typed.Int64()
+		return int(number)
+	case string:
+		number, _ := strconv.Atoi(strings.TrimSpace(typed))
+		return number
+	default:
+		return 0
+	}
+}
+
+func isDuplicatePendaftaran(httpStatus, metaCode int, message string) bool {
+	if httpStatus != http.StatusConflict && httpStatus != http.StatusPreconditionFailed &&
+		metaCode != http.StatusConflict && metaCode != http.StatusPreconditionFailed {
+		return false
+	}
+	message = strings.ToLower(strings.TrimSpace(message))
+	for _, marker := range []string{
+		"sudah terdaftar",
+		"telah terdaftar",
+		"already registered",
+		"already exists",
+		"sudah ada",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeEnvelope rewrites the PCare response field to decoded JSON when it
+// is encrypted, so ws_response remains readable by the legacy UI. If decoding
+// fails the original envelope is kept.
+func normalizeEnvelope(body []byte, consID, secret, timestamp string) []byte {
+	var envelope map[string]any
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return body
+	}
+
+	raw, ok := envelope["response"]
+	if ok && raw != nil {
+		if encoded, isString := raw.(string); isString {
+			decoded, err := decrypt(encoded, consID, secret, timestamp)
+			if err == nil {
+				var value any
+				if json.Unmarshal(decoded, &value) == nil {
+					envelope["response"] = value
+				} else {
+					envelope["response"] = string(decoded)
+				}
+			}
+		}
+	}
+
+	normalized, err := json.Marshal(envelope)
+	if err != nil {
+		return body
+	}
+	return normalized
 }
 
 // allow melaporkan apakah request boleh dikirim ke PCare.

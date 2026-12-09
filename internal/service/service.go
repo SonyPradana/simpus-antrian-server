@@ -32,6 +32,9 @@ var (
 	ErrQueueBusy          = errors.New("queue is busy")
 	ErrPetugasNotFound    = errors.New("registration worker not found")
 	ErrPoscheckNotFound   = errors.New("registration location not found")
+	ErrHadirBusy          = errors.New("hadir is busy")
+	ErrHadirQueueNotFound = errors.New("hadir queue not found")
+	ErrVisitNotFound      = errors.New("visit not found")
 )
 
 type AlreadyRegisteredError struct {
@@ -52,6 +55,7 @@ type Service struct {
 	doctor       *repository.DoctorRepository
 	queue        *repository.QueueRepository
 	registration *repository.RegistrationRepository
+	hadir        *repository.HadirRepository
 	pcare        *pcare.Client
 }
 
@@ -124,6 +128,7 @@ func New(db *sql.DB, cfg config.Config, logger *slog.Logger) (*Service, error) {
 		doctor:       repository.NewDoctorRepository(db),
 		queue:        repository.NewQueueRepository(db),
 		registration: repository.NewRegistrationRepository(db),
+		hadir:        repository.NewHadirRepository(db),
 		pcare:        pcare.New(settings),
 	}
 	if !cfg.LocationExplicit {
