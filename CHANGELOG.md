@@ -5,6 +5,18 @@ based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+### Documentation
+
+- Document the exact sources of `patient.alamat`, `patient.jenis_pasien`,
+  `lokasi`, and `faskes` in the APM queue response, including when
+  `jenis_pasien` can be omitted and why `faskes` must not be used as the
+  local puskesmas header.
+
+### Tests
+
+- Lock `patient.alamat` and `patient.jenis_pasien` serialization and keep
+  `lokasi` independent from the BPJS `faskes` in the APM queue result.
+
 ## [v0.2.0] - 2026-12-09
 
 ### Added

@@ -173,7 +173,7 @@ The provider name returned by PCare may contain a leading space (for example `" 
 
 Non-BPJS (UMUM) registrations do not have a BPJS faskes: `namaprovider` and `kdProviderPeserta` stay empty and the queue keeps using `lokasi`. `mode=blank` also has no faskes because there is no patient yet.
 
-The APM queue response includes `bpjs.nama_provider`/`bpjs.kode_provider` and a top-level `faskes` only when PCare supplies a BPJS provider. The `faskes` field is omitted for UMUM and blank queues; the ticket printer falls back to `lokasi` locally.
+The APM queue response includes `bpjs.nama_provider`/`bpjs.kode_provider` and a top-level `faskes` only when PCare supplies a BPJS provider. `faskes` is BPJS provider data, not the local puskesmas name; do not use it as the ticket header. The header is a local kiosk setting, and the LOKASI row uses `lokasi`. The `faskes` field is omitted for UMUM and blank queues.
 
 #### Backfill legacy empty "Nama Faskes"
 
@@ -463,17 +463,35 @@ Fields:
 | `dry_run` | no | Preview only |
 | `pcare` | no | BPJS verification; defaults to `true`. When PCare supplies a provider, also fills `bpjs.kode_provider`/`bpjs.nama_provider`; when it does not, both stay empty |
 
+##### Patient, location, and faskes sources
+
+The queue response exposes fields from different sources. They are not interchangeable:
+
+| Field | Source | Notes |
+|---|---|---|
+| `patient.alamat` | `patients.alamat` | The patient's domicile address. It is always present for `mode: "registration"` because the JSON tag has no `omitempty`; the value is `""` when the column is empty. It is never taken from PCare/BPJS. |
+| `patient.jenis_pasien` | `typepatients.jenis` through `patients.typepatient_id` | The local patient type, sent verbatim without normalization, for example `"BPJS NON PBI FASKES LUAR"`. It is not `visits.typepatient_id` and not `bpjs.jenis_peserta`. The JSON tag uses `omitempty`, so it is omitted only when `patients.typepatient_id` is empty or does not match a `typepatients` row, or when `typepatients.jenis` is empty. A registered patient with a valid typepatient always has this field. |
+| `lokasi` | `poschecks.nama` for the effective `poscheck_id` | The examination location (`Puskesmas Induk`, `PKD ...`, `PUSTU ...`). A request-level `poscheck_id` is resolved directly from `poschecks`; otherwise the server default is used. `LOCATION` can override the configured default. This is never a BPJS faskes. |
+| `faskes` | `bpjs.nama_provider` (PCare `kdProviderPst.nmProvider`) | The BPJS faskes from a successful PCare verification. It may be a puskesmas or a doctor's practice, and it is omitted for UMUM, blank queues, and PCare skip/failure. **It is not the local puskesmas name. Do not use it as the ticket header.** The header comes from the kiosk's local config; the LOKASI row uses `lokasi`. |
+
 `mode: "blank"` rejects patient identifiers and `petugas_id`. It creates only blank `finger_unit` rows and one `finger_laporan` row; it does not create a patient, visit, or PCare call. The ticket data contains only the queue code, `tanggal`, `waktu`, polyclinic, doctor, and location. Patient identity is captured later at the registration desk.
 
 Request overrides take precedence over server config. The location is always derived from `poscheck_id`; the API does not accept free-text location.
 
-Response status is `201` for a real queue and `200` for a dry-run. HTTP status and error codes are listed below. The response includes `petugas_id`, `poscheck_id`, `lokasi`, and the resolved `faskes` name when available. `antrian.waktu` uses `YYYY-MM-DD HH:MM:SS`, including seconds; it is not RFC3339.
+Response status is `201` for a real queue and `200` for a dry-run. HTTP status and error codes are listed below. The response includes `petugas_id`, `poscheck_id`, `lokasi`, and the resolved `faskes` name when available; see [Patient, location, and faskes sources](#patient-location-and-faskes-sources) for the exact source of each field. `antrian.waktu` uses `YYYY-MM-DD HH:MM:SS`, including seconds; it is not RFC3339.
 
 ```json
 {
   "data": {
     "mode": "registration",
     "needs_registration": false,
+    "patient": {
+      "no_rm": "000001",
+      "nama": "Pasien Contoh",
+      "alamat": "Jl. Contoh No. 1, Desa Contoh",
+      "jenis_pasien": "BPJS NON PBI FASKES LUAR",
+      "is_bpjs": true
+    },
     "bpjs": {
       "kode_provider": "11021402",
       "nama_provider": "Lerep"
