@@ -167,6 +167,9 @@ func TestAPMResultIncludesFaskes(t *testing.T) {
 	if bpjsResult.BPJS == nil || bpjsResult.BPJS.ProviderName != "Lerep" {
 		t.Fatalf("BPJS response provider = %+v, want Lerep", bpjsResult.BPJS)
 	}
+	if bpjsResult.Location != "PKD LEREP" {
+		t.Fatalf("location = %q, want %q", bpjsResult.Location, "PKD LEREP")
+	}
 
 	missingResult := apmResultFromRegistration(model.RegistrationResult{
 		BPJS:     model.BPJSStatus{IsBPJS: true},
@@ -190,5 +193,48 @@ func TestAPMResultIncludesFaskes(t *testing.T) {
 	}
 	if !strings.Contains(string(payload), `"lokasi":"PKD LEREP"`) {
 		t.Fatalf("JSON = %s, want lokasi field", payload)
+	}
+}
+
+func TestAPMResultPatientFields(t *testing.T) {
+	result := apmResultFromRegistration(model.RegistrationResult{
+		Patient: model.Patient{
+			Alamat:      "Jl. Melati No. 1",
+			JenisPasien: "BPJS NON PBI FASKES LUAR",
+		},
+		Location: "PKD LEREP",
+	})
+	payload, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		`"alamat":"Jl. Melati No. 1"`,
+		`"jenis_pasien":"BPJS NON PBI FASKES LUAR"`,
+		`"lokasi":"PKD LEREP"`,
+	} {
+		if !strings.Contains(string(payload), want) {
+			t.Fatalf("JSON = %s, want %s", payload, want)
+		}
+	}
+	if strings.Contains(string(payload), `"faskes"`) {
+		t.Fatalf("JSON = %s, want no faskes without a PCare provider", payload)
+	}
+}
+
+func TestAPMResultOmitsEmptyJenisPasienButKeepsAlamat(t *testing.T) {
+	result := apmResultFromRegistration(model.RegistrationResult{
+		Patient: model.Patient{ID: "000001"},
+	})
+	payload, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(payload), `"alamat":""`) {
+		t.Fatalf("JSON = %s, want alamat always present", payload)
+	}
+	if strings.Contains(string(payload), `"jenis_pasien"`) {
+		t.Fatalf("JSON = %s, want empty jenis_pasien omitted", payload)
 	}
 }
