@@ -362,8 +362,8 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (model.Regi
 	if err != nil {
 		return model.RegistrationResult{}, err
 	}
-	age := ageOn(dob, visitDate)
-	groupage := groupageID(dob, visitDate)
+	age := ageParts(dob, visitDate)
+	groupage := groupageFor(age)
 	_, week := visitDate.ISOWeek()
 
 	visitArgs := []any{
@@ -377,9 +377,9 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (model.Regi
 		patient.Alamat,
 		patient.OrchardID,
 		patient.VillageID,
-		strconv.Itoa(dob.Day()),
-		strconv.Itoa(int(dob.Month())),
-		strconv.Itoa(age),
+		strconv.Itoa(age.Days),
+		strconv.Itoa(age.Months),
+		strconv.Itoa(age.Years),
 		strconv.Itoa(groupage),
 		s.cfg.GroupvisitID,
 		patient.TypepatientID,
@@ -423,7 +423,7 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (model.Regi
 		patient.ID,
 		patient.NoKartu,
 		patient.Nama,
-		strconv.Itoa(age),
+		strconv.Itoa(age.Years),
 		patient.JenisPasien,
 		strconv.Itoa(globalNumber),
 		strconv.Itoa(poliNumber),
@@ -902,48 +902,6 @@ func sameDate(pcareDate, patientDate string) bool {
 		return false
 	}
 	return parsed.Format("2006-01-02") == patientDate
-}
-
-func ageOn(dob, on time.Time) int {
-	years := on.Year() - dob.Year()
-	if on.Month() < dob.Month() || (on.Month() == dob.Month() && on.Day() < dob.Day()) {
-		years--
-	}
-	if years < 0 {
-		return 0
-	}
-	return years
-}
-
-func groupageID(dob, on time.Time) int {
-	days := int(on.Sub(dob).Hours() / 24)
-	years := ageOn(dob, on)
-	switch {
-	case days <= 7:
-		return 1
-	case days <= 30:
-		return 2
-	case years < 1:
-		return 3
-	case years <= 4:
-		return 4
-	case years <= 9:
-		return 5
-	case years <= 14:
-		return 6
-	case years <= 19:
-		return 7
-	case years <= 44:
-		return 8
-	case years <= 54:
-		return 9
-	case years <= 59:
-		return 10
-	case years <= 69:
-		return 11
-	default:
-		return 12
-	}
 }
 
 func boolDigit(value bool) string {
