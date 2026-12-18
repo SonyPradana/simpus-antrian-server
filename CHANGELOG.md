@@ -5,6 +5,8 @@ based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [v0.2.1] - 2026-12-18
+
 ### Fixed
 
 - Registration wrote the day and month of birth into `visits.harilahir` and
