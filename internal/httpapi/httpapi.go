@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SonyPradana/simpus-antrian-server/internal/db"
@@ -20,6 +21,10 @@ type Server struct {
 	log        *slog.Logger
 	apiKey     string
 	corsOrigin string
+
+	readyMu       sync.Mutex
+	readyChecking bool
+	readyPing     func(context.Context) error
 }
 
 func New(svc *service.Service, logger *slog.Logger, apiKey, corsOrigin string) *Server {
@@ -74,9 +79,30 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 // readz memeriksa kesiapan layanan: apakah koneksi DB masih sehat.
 // Mengembalikan 503 jika DB tidak tersedia, 200 jika OK.
 func (s *Server) readz(w http.ResponseWriter, r *http.Request) {
+	s.readyMu.Lock()
+	if s.readyChecking {
+		s.readyMu.Unlock()
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status": "degraded",
+			"error":  map[string]any{"code": "READINESS_BUSY", "message": "pemeriksaan kesiapan sedang berjalan"},
+		})
+		return
+	}
+	s.readyChecking = true
+	s.readyMu.Unlock()
+	defer func() {
+		s.readyMu.Lock()
+		s.readyChecking = false
+		s.readyMu.Unlock()
+	}()
+
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if err := s.service.DB().PingContext(ctx); err != nil {
+	ping := s.readyPing
+	if ping == nil {
+		ping = s.service.DB().PingContext
+	}
+	if err := ping(ctx); err != nil {
 		status, code, msg := mapError(err)
 		writeJSON(w, status, map[string]any{
 			"status": "degraded",
