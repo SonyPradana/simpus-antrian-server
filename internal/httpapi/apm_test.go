@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLegacyEndpointsRemoved(t *testing.T) {
@@ -162,5 +164,52 @@ func TestRequestTimeoutForPath(t *testing.T) {
 	}
 	if hadirRequestTimeout <= requestTimeout {
 		t.Fatal("hadir timeout must be longer than the default request timeout")
+	}
+}
+
+func TestReadyzRejectsConcurrentPing(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := &Server{
+		readyPing: func(ctx context.Context) error {
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+
+	firstDone := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		server.readz(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		firstDone <- rec.Code
+	}()
+	<-started
+
+	secondDone := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		server.readz(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		secondDone <- rec.Code
+	}()
+
+	select {
+	case code := <-secondDone:
+		if code != http.StatusServiceUnavailable {
+			close(release)
+			t.Fatalf("second readyz status = %d, want %d", code, http.StatusServiceUnavailable)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("second readyz did not return while first ping was running")
+	}
+
+	close(release)
+	if code := <-firstDone; code != http.StatusOK {
+		t.Fatalf("first readyz status = %d, want %d", code, http.StatusOK)
 	}
 }
