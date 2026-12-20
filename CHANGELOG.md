@@ -17,6 +17,20 @@ based on Keep a Changelog, and this project adheres to Semantic Versioning.
 - Lock `patient.alamat` and `patient.jenis_pasien` serialization and keep
   `lokasi` independent from the BPJS `faskes` in the APM queue result.
 
+## [v0.2.1] - 2026-12-18
+
+### Fixed
+
+- Registration wrote the day and month of birth into `visits.harilahir` and
+  `visits.bulanlahir`, but SIMPUS stores the *remaining* age there (`umur` =
+  years, `bulanlahir` = leftover months, `harilahir` = leftover days). Every
+  infant registered through the APM therefore showed a wrong age in SIMPUS, for
+  example "0 Thn 1 Bln 9 Hr" instead of "0 Thn 11 Bln 5 Hr". Both columns are
+  now derived with a faithful port of `Simpus::hitung_usia()`.
+- `groupage_id` was computed from an elapsed-day count that mixed a UTC date of
+  birth with a WIB visit date, which lost a day and kept 31 day old babies in
+  the 8-30 day band. It now follows `Simpus::kelompok_umur()`.
+
 ## [v0.2.0] - 2026-12-09
 
 ### Added

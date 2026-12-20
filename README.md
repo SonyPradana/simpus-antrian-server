@@ -52,6 +52,16 @@ Not implemented yet:
 
 The queue calculation is intentionally based on the legacy tables, not on an application counter or cache.
 
+### Patient age fields
+
+`visits` does not store the date of birth parts. `umur` holds whole years,
+`bulanlahir` the leftover months (0-11) and `harilahir` the leftover days
+(0-30), so a 11 month old baby is `umur=0, bulanlahir=11, harilahir=5`. The
+server derives them with a port of `Simpus::hitung_usia()`, and derives
+`groupage_id` with a port of `Simpus::kelompok_umur()`, so SIMPUS renders the
+age correctly. Writing the day and month of birth into those columns instead
+makes SIMPUS show a wrong age for every infant.
+
 ## Blank and New-Patient Queue Numbers
 
 `empty` and `new` are queue-only flows for patients who do not have (or do not want to provide) a SIMPUS identity yet. They produce the same shape as the legacy `A001`/`A002` rows:
