@@ -20,8 +20,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	lzstring "github.com/daku10/go-lz-string"
 )
 
 var (
@@ -668,7 +666,7 @@ func decrypt(encoded, consID, secret, timestamp string) ([]byte, error) {
 		return plain, nil
 	}
 
-	decompressed, err := lzstring.DecompressFromEncodedURIComponent(string(plain))
+	decompressed, err := decompressFromEncodedURIComponent(string(plain), maxDecompressedResponseUnits)
 	if err != nil {
 		return nil, fmt.Errorf("decompress pcare response: %w", err)
 	}
