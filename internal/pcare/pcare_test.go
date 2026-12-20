@@ -1,6 +1,9 @@
 package pcare
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestResolveUserKey(t *testing.T) {
 	tests := []struct {
@@ -27,5 +30,40 @@ func TestResolveUserKey(t *testing.T) {
 				t.Fatalf("resolveUserKey(%q, %q, %q, %q) = %q, want %q", tt.explicit, tt.healthcenter, tt.legacy, tt.mjkn, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestStoreCacheBoundsEntries(t *testing.T) {
+	client := New(Settings{CacheTTL: time.Hour})
+	for i := 0; i < maxCacheEntries+1; i++ {
+		client.storeCache(string(rune('A'+i%26))+string(rune(i)), &Participant{NoKartu: "k"})
+	}
+
+	client.mu.Lock()
+	size := len(client.cache)
+	client.mu.Unlock()
+	if size != maxCacheEntries {
+		t.Fatalf("cache size = %d, want %d", size, maxCacheEntries)
+	}
+}
+
+func TestStoreCachePurgesExpiredEntries(t *testing.T) {
+	client := New(Settings{CacheTTL: time.Hour})
+	client.cache["expired"] = cacheEntry{
+		participant: &Participant{NoKartu: "expired"},
+		expiresAt:   time.Now().Add(-time.Minute),
+	}
+
+	client.storeCache("fresh", &Participant{NoKartu: "fresh"})
+
+	client.mu.Lock()
+	_, expired := client.cache["expired"]
+	_, fresh := client.cache["fresh"]
+	client.mu.Unlock()
+	if expired {
+		t.Fatal("expired cache entry was retained")
+	}
+	if !fresh {
+		t.Fatal("fresh cache entry was not stored")
 	}
 }

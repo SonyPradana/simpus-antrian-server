@@ -105,6 +105,8 @@ type cacheEntry struct {
 	expiresAt   time.Time
 }
 
+const maxCacheEntries = 1024
+
 type Client struct {
 	settings Settings
 	http     *http.Client
@@ -706,11 +708,30 @@ func (c *Client) storeCache(noKartu string, participant *Participant) {
 	if c.settings.CacheTTL <= 0 {
 		return
 	}
+	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for key, entry := range c.cache {
+		if now.After(entry.expiresAt) {
+			delete(c.cache, key)
+		}
+	}
+	if _, exists := c.cache[noKartu]; !exists && len(c.cache) >= maxCacheEntries {
+		oldestKey := ""
+		first := true
+		for key, entry := range c.cache {
+			if first || entry.expiresAt.Before(c.cache[oldestKey].expiresAt) {
+				oldestKey = key
+				first = false
+			}
+		}
+		if !first {
+			delete(c.cache, oldestKey)
+		}
+	}
 	c.cache[noKartu] = cacheEntry{
 		participant: participant,
-		expiresAt:   time.Now().Add(c.settings.CacheTTL),
+		expiresAt:   now.Add(c.settings.CacheTTL),
 	}
 }
 
