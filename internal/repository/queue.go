@@ -172,6 +172,10 @@ LIMIT 1`
 	return queue, true, nil
 }
 
+// MaxQueueCodeLen matches finger_unit.Kode varchar(6). A longer code is
+// truncated silently by non-strict MySQL, so compensation deletes nothing.
+const MaxQueueCodeLen = 6
+
 func NextQueueCode(prefix string, number int) string {
 	return fmt.Sprintf("%s%03d", prefix, number)
 }
