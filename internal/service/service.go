@@ -323,6 +323,10 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (model.Regi
 	}
 
 	queueCode := repository.NextQueueCode(poli.Prefix, poliNumber)
+	if len(queueCode) > repository.MaxQueueCodeLen {
+		return model.RegistrationResult{}, fmt.Errorf("%w: kode antrian %q melebihi %d karakter",
+			ErrInvalidInput, queueCode, repository.MaxQueueCodeLen)
+	}
 	remainingQuota := 0
 	if doctor.Capacity > 0 {
 		remainingQuota = doctor.Capacity - poliNumber
@@ -536,6 +540,10 @@ func (s *Service) createQueueOnly(ctx context.Context, req QueueOnlyRequest, kin
 		return model.QueueOnlyResult{}, err
 	}
 	queueCode := repository.NextQueueCode(poli.Prefix, poliNumber)
+	if len(queueCode) > repository.MaxQueueCodeLen {
+		return model.QueueOnlyResult{}, fmt.Errorf("%w: kode antrian %q melebihi %d karakter",
+			ErrInvalidInput, queueCode, repository.MaxQueueCodeLen)
+	}
 	remainingQuota := 0
 	if doctor.Capacity > 0 {
 		remainingQuota = doctor.Capacity - poliNumber
