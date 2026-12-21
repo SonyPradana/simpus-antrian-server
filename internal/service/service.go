@@ -400,7 +400,7 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (model.Regi
 		patient.EducationID,
 		boolDigit(patient.Gakin),
 		poli.BPJSCode,
-		"0",
+		ppkCocokValue(patient.IsBPJS, bpjsStatus.ProviderCode, s.pcare.KodeFaskes()),
 		boolDigit(patient.Bayar),
 		queueTime,
 		patient.Prolanis,
@@ -914,6 +914,21 @@ func sameDate(pcareDate, patientDate string) bool {
 
 func boolDigit(value bool) string {
 	if value {
+		return "1"
+	}
+	return "0"
+}
+
+// ppkCocokValue fills visits.ppk_cocok: NULL for non-BPJS, 1 when the
+// participant's registered faskes matches this healthcenter, else 0. The
+// stored procedure takes VARCHAR, so nil is sent as SQL NULL.
+func ppkCocokValue(isBPJS bool, providerCode, kodeFaskes string) any {
+	if !isBPJS {
+		return nil
+	}
+	providerCode = strings.TrimSpace(providerCode)
+	kodeFaskes = strings.TrimSpace(kodeFaskes)
+	if providerCode != "" && providerCode == kodeFaskes {
 		return "1"
 	}
 	return "0"
