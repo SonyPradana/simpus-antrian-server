@@ -230,6 +230,11 @@ func (c *Client) Enabled() bool {
 	return c.settings.Enabled && c.settings.Mode != "off"
 }
 
+// KodeFaskes returns healthcenters.kode_bpjs loaded at startup.
+func (c *Client) KodeFaskes() string {
+	return strings.TrimSpace(c.settings.KodeFaskes)
+}
+
 func (c *Client) Verify(ctx context.Context, noKartu string) (*Participant, error) {
 	if !c.Enabled() {
 		return nil, ErrDisabled
