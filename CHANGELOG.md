@@ -5,6 +5,24 @@ based on Keep a Changelog, and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [v0.2.2] - 2026-12-25
+
+### Fixed
+
+- Round decimal `beratBadan` and `tinggiBadan` values in SQL so Hadir can read
+  visits written with fractional vitals.
+- Reject queue codes longer than `finger_unit.Kode` instead of writing a
+  truncated value and leaving orphan queue rows.
+- Send `NULL` for non-BPJS `ppk_cocok`, `1` when the PCare provider matches
+  `healthcenters.kode_bpjs`, and `0` otherwise, matching the SPapmsimpus
+  contract.
+
+### Security
+
+- Bound concurrent `/readyz` pings.
+- Bound LZString response decompression and participant cache size.
+- Pin GitHub Actions to commit SHAs.
+
 ### Documentation
 
 - Document the exact sources of `patient.alamat`, `patient.jenis_pasien`,
